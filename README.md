@@ -6,9 +6,10 @@ Steer a ball across a tilting plate, then see what happens when the plate respon
 
 ## Try the delay experiment
 
-1. Steer the ball towards the target using touch, a mouse, tilt or a compatible gamepad.
-2. Open the replay and select a 500 ms delay. The purple ball repeats the same commands half a second later.
-3. Pause when the orange ball changes direction. How far does the purple ball keep going? Compare the gap at 200 ms and 1000 ms.
+1. Open lesson 4, *Become the controller*. The workshop starts at lesson 1.
+2. Steer the ball towards the target using touch, a mouse, tilt or a compatible gamepad.
+3. Open the replay and select a 500 ms delay. The purple ball repeats the same commands half a second later.
+4. Pause when the orange ball changes direction. How far does the purple ball keep going? Compare the gap at 200 ms and 1000 ms.
 
 ## In the classroom
 

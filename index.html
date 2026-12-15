@@ -761,7 +761,7 @@ all('[data-icon]').forEach(i=>i.outerHTML=icon(i.dataset.icon));
 const getSaved=(k,d)=>{try{return JSON.parse(localStorage.getItem('loop_lab_v1_'+k))??d}catch{return d}};
 const savePref=(k,v)=>{try{localStorage.setItem('loop_lab_v1_'+k,JSON.stringify(v))}catch{}};
 let sim=initial(), mode='workshop',ctrl='PID',pid=[6,0,0],weights=[36,4,1],manual=[0,0],keys=new Set();
-let lesson=3,race=0,completed=getSaved('lessons',[]),best=getSaved('records',[0,0,0]),achieved=false,hint=false,changedWeight=false;
+let lesson=0,race=0,completed=getSaved('lessons',[]),best=getSaved('records',[0,0,0]),achieved=false,hint=false,changedWeight=false;
 let score=0,hold=0,passing=0,prevSide=1,approach,wind=0,stepsToNext=0,finished=false;
 let running=false,resumeAfter=false,clock=0,accum=0,series=0,rows=[],toastTimer,dirty=true,graphDirty=true;
 const raceTargets=[[9,-4],[-13,-8],[7,10],[-11,6],[15,-8],[-4,-11],[-16,4],[12,9],[-8,-6],[1,9]];
