@@ -969,17 +969,40 @@ function toast(s){
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>box.hidden=true,2400);
 }
 // The three input sources share a bounded, dimensionless two-axis tilt command.
-let inputKind='touch', inputSeq=0, zero=null, reading=null, lastMotion=0, neutralSamples=[],
+let inputKind='touch', inputSeq=0, zero=null, reading=null, neutralSamples=[], tiltOn=false,
     watchTimer=0, tiltAngle=0, padIndex=null, lastA=false, lastY=false, modelTime=0, inputReady=false;
+// Degrees the device must turn from its level pose for full plate tilt, and the
+// dead zone that hides hand tremor.
+const tiltFull=15, tiltDead=1;
 function screenAngle(){
- const a=window.screen?.orientation?.angle ?? window.orientation ?? 0;
+ // In landscape, iOS reports screen.orientation.angle in the opposite sense to
+ // Android (WebKit bug 254863). window.orientation agrees on both, so use it first.
+ let a=window.orientation;
+ if(typeof a!=='number'){
+   a=window.screen?.orientation?.angle??0;
+   const nav=window.navigator,iOS=/iP(hone|ad|od)/.test(nav.platform)||(nav.platform==='MacIntel'&&nav.maxTouchPoints>1);
+   if(iOS)a=-a;
+ }
  return ((Number(a)%360)+360)%360;
 }
-function gravityXY(beta,gamma,angle){
- const rad=Math.PI/180;
- const x=Math.sin(gamma*rad)*Math.cos(beta*rad),y=Math.sin(beta*rad);
+// Direction of gravity in screen axes: x right, y down, z out of the glass.
+function gravity(beta,gamma,angle){
+ const rad=Math.PI/180,b=beta*rad,g=gamma*rad;
+ const x=Math.sin(g)*Math.cos(b),y=Math.sin(b),z=-Math.cos(b)*Math.cos(g);
  const co=Math.cos(angle*rad),si=Math.sin(angle*rad);
- return [x*co+y*si,y*co-x*si];
+ return [x*co+y*si,y*co-x*si,z];
+}
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+// Turn g by the shortest rotation that carries the level pose n to straight down.
+// The pose saved by Recentre then reads as flat, so a 10° tilt gives the same
+// command whether the tablet lies on a desk or is held almost upright.
+function level(g,n){
+ const v=[-n[1],n[0],0],a=cross(v,g),b=cross(v,a),k=1/Math.max(1e-6,1-n[2]);
+ return g.map((c,i)=>c+a[i]+k*b[i]);
+}
+function tiltCommand(g,n){
+ const [x,y,z]=level(g,n),deg=180/Math.PI;
+ return deadband(Math.atan2(x,-z)*deg,Math.atan2(y,-z)*deg,tiltDead,tiltFull);
 }
 function deadband(x,y,dead=0.12,limit=1){
  const a=Math.hypot(x,y);
@@ -1001,7 +1024,7 @@ function repaintInput(){
  if(finished)$('nudge').disabled=true;
 }
 function detachInput(){
- inputSeq++;clearTimeout(watchTimer);window.removeEventListener('deviceorientation',readTilt);
+ inputSeq++;clearTimeout(watchTimer);window.removeEventListener('deviceorientation',readTilt);tiltOn=false;
  neutralSamples=[];reading=null;zero=null;padIndex=null;modelTime=0;lastA=false;lastY=false;
  inputReady=false;inputKind='touch';release();
  $('play').disabled=false;$('nudge').disabled=finished;
@@ -1030,16 +1053,23 @@ function readTilt(ev){
  if(tiltAngle!==screenAngle()){
    if(running)drive(false);centre();
  }
- const t=performance.now(),v=gravityXY(ev.beta,ev.gamma,tiltAngle);
- reading=v;lastMotion=t;
+ const t=performance.now(),v=gravity(ev.beta,ev.gamma,tiltAngle);
+ reading=v;
  if(zero)return;
- if(neutralSamples.length&&Math.hypot(v[0]-neutralSamples[0].v[0],v[1]-neutralSamples[0].v[1])>.055)neutralSamples=[];
+ const first=neutralSamples[0];
+ // Start the level pose again if the device moves more than about 3°.
+ if(first&&Math.hypot(v[0]-first.v[0],v[1]-first.v[1],v[2]-first.v[2])>.055)neutralSamples=[];
  neutralSamples.push({t,v});
- if(t-neutralSamples[0].t>=380&&neutralSamples.length>=4){
-   zero=[0,1].map(i=>neutralSamples.reduce((a,o)=>a+o.v[i],0)/neutralSamples.length);
-   neutralSamples=[];clearTimeout(watchTimer);inputReady=true;repaintInput();
-   info('Tilt is ready. Press Run, then lower an edge to roll that way. Tap Recentre to reset level.');
- }
+ settle(t);
+}
+// Chrome only sends an orientation event when the angle changes, so a tablet
+// resting still may send a single reading. Settling is checked every frame too.
+function settle(t){
+ if(zero||!neutralSamples.length||t-neutralSamples[0].t<400)return;
+ const sum=[0,1,2].map(i=>neutralSamples.reduce((a,o)=>a+o.v[i],0)),len=Math.hypot(...sum);
+ zero=sum.map(c=>c/len);
+ neutralSamples=[];clearTimeout(watchTimer);inputReady=true;repaintInput();
+ info('Tilt is ready. Press Run, then lower an edge to roll that way. Tap Recentre to reset level.');
 }
 async function useTilt(){
  if(ctrl!=='Manual')return;
@@ -1056,7 +1086,7 @@ async function useTilt(){
    }
    if(current!==inputSeq)return;
    if(!above)$('view').click();
-   centre();window.addEventListener('deviceorientation',readTilt);
+   centre();window.addEventListener('deviceorientation',readTilt);tiltOn=true;
  }catch(err){if(current===inputSeq)fallback('Motion access is unavailable here.')}
 }
 function useGamepad(){
@@ -1095,15 +1125,11 @@ function pollInputs(now){
  if(ctrl!=='Manual'||inputKind==='touch'||document.hidden||modal.open)return;
  let command;
  if(inputKind==='gamepad')command=gamepadFrame();
- else if(zero&&reading){
-   if(performance.now()-lastMotion>1700){
-     if(running)drive(false);
-     info('Tilt readings stopped. Tap Recentre or switch to Touch.');inputReady=false;zero=null;neutralSamples=[];repaintInput();return;
-   }
-   command=deadband(reading[0]-zero[0],reading[1]-zero[1],.022,.32);
- }
+ else if(!zero)settle(performance.now());
+ else if(reading)command=tiltCommand(reading,zero);
  if(!command)return;
- const alpha=inputKind==='tilt'&&modelTime?1-Math.exp(-Math.max(0,now-modelTime)/65):1;
+ // A light 40 ms filter smooths sensor jitter without adding noticeable lag.
+ const alpha=inputKind==='tilt'&&modelTime?1-Math.exp(-Math.max(0,now-modelTime)/40):1;
  modelTime=now;
  manual=command.map((v,j)=>manual[j]+alpha*(v-manual[j]));
  moveStick();
@@ -1264,7 +1290,11 @@ all('[data-mode]').forEach(b=>b.onclick=()=>{
  release();ctrl=b.dataset.mode;sim.sum=[0,0];hold=0;renderController();heading();
 });
 $('defaults').onclick=()=>{
- if(ctrl==='Manual'&&inputKind==='tilt'){useTilt();return}
+ if(ctrl==='Manual'&&inputKind==='tilt'){
+   // Motion access is already granted, so Recentre only needs a new level pose.
+   if(!tiltOn){useTilt();return}
+   if(running)drive(false);centre();return;
+ }
  if(ctrl==='Manual'&&inputKind==='gamepad'){useGamepad();return}
  if(ctrl==='Manual')release();
  else if(ctrl==='PID')pid=mode==='workshop'&&lessons[lesson]?.g?[...lessons[lesson].g]:[6,0,4];
@@ -1377,7 +1407,7 @@ function dialog(kind){
   body='<button class="primary" id="classPDF">'+icon('download')+'Download classroom PDF</button><div class="actions"><button class="outline" id="printSheet">Print worksheet</button><button class="outline" id="printPlan">Print teaching plan</button></div><br>'+teacherText;
  }else if(kind==='controller'){
   title='Using the controller';
-  body='<h3>PID</h3><p>Start with P at 6. Run the simulation. If the ball rolls past the ring, raise D towards 4. If a steady wind keeps it off centre, try I at 2. Drag a slider or enter a value. Changes take effect during a run.</p><h3>LQR</h3><p>Choose how much you care about the gap, speed and effort. The regulator computes its own gains. Try lowering Effort while watching the tilt in Live data.</p><h3>Manual</h3><p><b>Touch</b> · Drag the stick or hold the arrow keys. Release to level the plate.</p><p><b>Tilt</b> · Open this page directly over HTTPS in Safari. Tap Tilt and allow motion access. Hold your tablet steady for half a second, then press Run. Lower the edge you want the ball to roll towards. Tap Recentre if you change your grip. The motion data stays on your device.</p><p><b>Gamepad</b> · Pair a compatible controller in Bluetooth settings. Choose Gamepad, then press a button to connect. Press A or Cross to start or pause. Use the left stick or directional pad to steer. Y or Triangle resets the trial. Button names assume a standard mapping.</p><p>Switch back to Touch to stop reading the sensors or controller. Both modes also work in Challenges. If your device cannot supply these inputs, use Touch.</p><h3>Repeat your experiment</h3><p>Reset beside Run restores the start and target positions. Reset gains restores the starting controller values. Click the plate to place a new target in the workshop, or focus the plate and use the arrow keys with PID or LQR.</p><div class="actions"><button class="outline" data-dialog="concepts">Explore the concepts</button></div>';
+  body='<h3>PID</h3><p>Start with P at 6. Run the simulation. If the ball rolls past the ring, raise D towards 4. If a steady wind keeps it off centre, try I at 2. Drag a slider or enter a value. Changes take effect during a run.</p><h3>LQR</h3><p>Choose how much you care about the gap, speed and effort. The regulator computes its own gains. Try lowering Effort while watching the tilt in Live data.</p><h3>Manual</h3><p><b>Touch</b> · Drag the stick or hold the arrow keys. Release to level the plate.</p><p><b>Tilt</b> · Open this page directly over HTTPS in Safari. Tap Tilt and allow motion access. Hold your tablet steady at any comfortable angle for half a second. That pose becomes level. Then press Run. Lower the edge you want the ball to roll towards. Tap Recentre if you change your grip. The motion data stays on your device.</p><p><b>Gamepad</b> · Pair a compatible controller in Bluetooth settings. Choose Gamepad, then press a button to connect. Press A or Cross to start or pause. Use the left stick or directional pad to steer. Y or Triangle resets the trial. Button names assume a standard mapping.</p><p>Switch back to Touch to stop reading the sensors or controller. Both modes also work in Challenges. If your device cannot supply these inputs, use Touch.</p><h3>Repeat your experiment</h3><p>Reset beside Run restores the start and target positions. Reset gains restores the starting controller values. Click the plate to place a new target in the workshop, or focus the plate and use the arrow keys with PID or LQR.</p><div class="actions"><button class="outline" data-dialog="concepts">Explore the concepts</button></div>';
  }else if(kind==='loop'){
   title='Inside the control loop';
   body='<p>For each axis, subtract the ball position from the target. The controller uses that error and the measured motion to choose a tilt.</p><div class="diagram"><div class="nodes"><div>Error</div><span></span><div>'+ctrl+'</div><span></span><div>Plate</div></div><div class="feedback"></div>Position and velocity feed back to the controller</div><p id="blockvalues" class="values"></p>';
